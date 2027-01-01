@@ -373,20 +373,16 @@ function startBot() {
     });
   }
 
-  process.on("SIGTERM", () => {
+  const shutdown = () => {
     try {
       user.logOff();
     } catch {
       // ignore shutdown errors
     }
-  });
-  process.on("SIGINT", () => {
-    try {
-      user.logOff();
-    } catch {
-      // ignore shutdown errors
-    }
-  });
+    setTimeout(() => process.exit(0), 300);
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 function jsonResponse(payload: unknown, status = 200) {
