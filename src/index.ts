@@ -6,6 +6,13 @@ import {
   fetchRecentPlays,
   type ProfileBase,
 } from "./profile.ts";
+import {
+  buildKoitoData,
+  fetchKoitoCore,
+  fetchKoitoExtras,
+  type KoitoExtras,
+  type KoitoSnapshot,
+} from "./koito.ts";
 
 type OnlineState = "online" | "in-game" | "offline";
 
@@ -56,7 +63,8 @@ const targetSteamId = config.targetSteamId64;
 const FRIEND_DATA_FLAGS =
   (2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 8192 | 16384) >>> 0;
 const encoder = new TextEncoder();
-const sseClients = new Set<SseController>();
+const steamSseClients = new Set<SseController>();
+const koitoSseClients = new Set<SseController>();
 
 let snapshot: Snapshot | null = null;
 let presence: Presence = { onlineState: "offline", currentGame: null };
@@ -66,6 +74,14 @@ let botError: string | null = null;
 let profileError: string | null = null;
 let refreshInFlight: Promise<void> | null = null;
 let recentRetryTimer: NodeJS.Timeout | null = null;
+
+let koitoSnapshot: KoitoSnapshot | null = null;
+let koitoExtras: KoitoExtras | null = null;
+let koitoRecentKey = "";
+let koitoExtrasAt = 0;
+let koitoKey = "";
+let koitoError: string | null = null;
+let koitoRefreshInFlight: Promise<void> | null = null;
 
 const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -90,6 +106,12 @@ function currentError(): string | null {
   return null;
 }
 
+function currentKoitoError(): string | null {
+  if (koitoError) return koitoError;
+  if (!koitoSnapshot) return "Listening stats are loading.";
+  return null;
+}
+
 function writeSse(controller: SseController, event: string, payload: unknown) {
   controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`));
 }
@@ -103,14 +125,81 @@ function writeCurrentState(controller: SseController) {
   }
 }
 
+function writeCurrentKoitoState(controller: SseController) {
+  const error = currentKoitoError();
+  if (!error && koitoSnapshot) {
+    writeSse(controller, "snapshot", koitoSnapshot);
+  } else {
+    writeSse(controller, "unavailable", { error: error || "Listening stats are unavailable." });
+  }
+}
+
 function broadcast() {
-  for (const controller of sseClients) {
+  for (const controller of steamSseClients) {
     try {
       writeCurrentState(controller);
     } catch {
-      sseClients.delete(controller);
+      steamSseClients.delete(controller);
     }
   }
+}
+
+function broadcastKoito() {
+  for (const controller of koitoSseClients) {
+    try {
+      writeCurrentKoitoState(controller);
+    } catch {
+      koitoSseClients.delete(controller);
+    }
+  }
+}
+
+function refreshKoito() {
+  if (koitoRefreshInFlight) return koitoRefreshInFlight;
+  koitoRefreshInFlight = (async () => {
+    try {
+      const core = await fetchKoitoCore();
+      const recentKey = core.recent
+        .map((listen) => `${listen.time}|${listen.track.id}`)
+        .join(",");
+      const extrasDue =
+        !koitoExtras ||
+        recentKey !== koitoRecentKey ||
+        Date.now() - koitoExtrasAt >= config.koitoExtrasRefreshMs;
+      let extras = koitoExtras;
+      if (extrasDue || !extras) {
+        extras = await fetchKoitoExtras();
+        koitoExtras = extras;
+        koitoRecentKey = recentKey;
+        koitoExtrasAt = Date.now();
+      }
+      const data = buildKoitoData(core, extras);
+      const nextKey = JSON.stringify(data);
+      if (koitoError || !koitoSnapshot || nextKey !== koitoKey) {
+        koitoKey = nextKey;
+        koitoSnapshot = { ...data, updated: nowIso() };
+        koitoError = null;
+        broadcastKoito();
+      }
+    } catch (error) {
+      const message = "Listening stats are unavailable.";
+      if (koitoError !== message) {
+        console.error(`[homeapi] Koito refresh failed: ${messageOf(error)}`);
+      }
+      koitoSnapshot = null;
+      koitoExtras = null;
+      koitoRecentKey = "";
+      koitoExtrasAt = 0;
+      koitoKey = "";
+      if (koitoError !== message) {
+        koitoError = message;
+        broadcastKoito();
+      }
+    } finally {
+      koitoRefreshInFlight = null;
+    }
+  })();
+  return koitoRefreshInFlight;
 }
 
 function rebuildSnapshot(base: ProfileBase) {
@@ -397,6 +486,40 @@ function jsonResponse(payload: unknown, status = 200) {
   });
 }
 
+function createSseResponse(
+  request: Request,
+  clients: Set<SseController>,
+  writeCurrent: (controller: SseController) => void,
+) {
+  let clientController: SseController | null = null;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      clientController = controller;
+      clients.add(controller);
+      writeCurrent(controller);
+      request.signal.addEventListener("abort", () => {
+        clients.delete(controller);
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      });
+    },
+    cancel() {
+      if (clientController) clients.delete(clientController);
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
 const server = Bun.serve({
   hostname: config.host,
   port: config.port,
@@ -409,55 +532,46 @@ const server = Bun.serve({
       return jsonResponse(snapshot);
     }
     if (url.pathname === "/api/steam/events") {
-      let clientController: SseController | null = null;
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          clientController = controller;
-          sseClients.add(controller);
-          writeCurrentState(controller);
-          request.signal.addEventListener("abort", () => {
-            sseClients.delete(controller);
-            try {
-              controller.close();
-            } catch {
-              // already closed
-            }
-          });
-        },
-        cancel() {
-          if (clientController) sseClients.delete(clientController);
-        },
-      });
-      return new Response(stream, {
-        headers: {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        },
-      });
+      return createSseResponse(request, steamSseClients, writeCurrentState);
+    }
+    if (url.pathname === "/api/koito" || url.pathname === "/api/koito/") {
+      const error = currentKoitoError();
+      if (error || !koitoSnapshot) {
+        return jsonResponse({ error: error || "Listening stats are unavailable." }, 503);
+      }
+      return jsonResponse(koitoSnapshot);
+    }
+    if (url.pathname === "/api/koito/events") {
+      return createSseResponse(request, koitoSseClients, writeCurrentKoitoState);
     }
     if (url.pathname === "/healthz") {
-      const error = currentError();
+      const steamError = currentError();
+      const listeningError = currentKoitoError();
       return jsonResponse(
         {
-          ok: !error,
+          ok: !steamError && !listeningError,
           botConnected,
           friendOk,
           snapshot: Boolean(snapshot),
-          error,
+          steamError,
+          koito: {
+            snapshot: Boolean(koitoSnapshot),
+            error: listeningError,
+          },
+          error: steamError || listeningError,
         },
-        error ? 503 : 200,
+        steamError || listeningError ? 503 : 200,
       );
     }
     return new Response("Not found", { status: 404 });
   },
 });
 
-console.log(`[steambot] API listening on http://${config.host}:${server.port}`);
+console.log(`[homeapi] API listening on http://${config.host}:${server.port}`);
 
 startBot();
 void refreshProfileBase();
+void refreshKoito();
 
 setInterval(() => {
   if (!currentError()) void refreshRecentPlays();
@@ -468,11 +582,17 @@ setInterval(() => {
 }, config.profileRefreshMs);
 
 setInterval(() => {
-  for (const controller of sseClients) {
-    try {
-      controller.enqueue(encoder.encode(": keepalive\n\n"));
-    } catch {
-      sseClients.delete(controller);
+  void refreshKoito();
+}, config.koitoPollMs);
+
+setInterval(() => {
+  for (const clients of [steamSseClients, koitoSseClients]) {
+    for (const controller of clients) {
+      try {
+        controller.enqueue(encoder.encode(": keepalive\n\n"));
+      } catch {
+        clients.delete(controller);
+      }
     }
   }
 }, 15000);

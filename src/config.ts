@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync, chmodSync } from "
 import path from "node:path";
 
 const ROOT_DIR = path.resolve(import.meta.dir, "..");
-export const ENV_FILE = process.env.STEAMBOT_ENV_FILE || path.join(ROOT_DIR, ".env");
+export const ENV_FILE = process.env.HOMEAPI_ENV_FILE || path.join(ROOT_DIR, ".env");
 export const STATE_DIR = path.join(ROOT_DIR, "state");
 
 function loadEnvFile(file: string) {
@@ -47,6 +47,9 @@ export const config = {
   steamId: (process.env.STEAM_STEAM_ID || "").trim(),
   profileRefreshMs: num(process.env.PROFILE_REFRESH_MS, 5 * 60 * 1000),
   recentPlaysRefreshMs: num(process.env.RECENT_PLAYS_REFRESH_MS, 2 * 60 * 1000),
+  koitoApiUrl: (process.env.KOITO_API_URL || "http://127.0.0.1:4110/apis/web/v1").replace(/\/$/, ""),
+  koitoPollMs: num(process.env.KOITO_POLL_MS, 2000),
+  koitoExtrasRefreshMs: num(process.env.KOITO_EXTRAS_REFRESH_MS, 60 * 1000),
 };
 
 export function persistRefreshToken(token: string) {

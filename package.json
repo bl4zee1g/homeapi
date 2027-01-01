@@ -1,9 +1,9 @@
 {
-  "name": "steambot",
+  "name": "homeapi",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Persistent Steam presence bot and live API for bl4zee.dev",
+  "description": "Homelab API for bl4zee.dev: Steam presence bot and Koito listening data",
   "scripts": {
     "start": "bun run src/index.ts",
     "check": "bun build src/index.ts --target=bun --outdir=/tmp/steambot-build-check"
