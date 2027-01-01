@@ -401,6 +401,7 @@ function jsonResponse(payload: unknown, status = 200) {
 const server = Bun.serve({
   hostname: config.host,
   port: config.port,
+  idleTimeout: 120,
   fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/api/steam" || url.pathname === "/api/steam/") {
@@ -479,4 +480,4 @@ setInterval(() => {
       sseClients.delete(controller);
     }
   }
-}, 20000);
+}, 15000);
