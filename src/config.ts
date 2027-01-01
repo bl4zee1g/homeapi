@@ -3,6 +3,7 @@ import path from "node:path";
 
 const ROOT_DIR = path.resolve(import.meta.dir, "..");
 export const ENV_FILE = process.env.STEAMBOT_ENV_FILE || path.join(ROOT_DIR, ".env");
+export const STATE_DIR = path.join(ROOT_DIR, "state");
 
 function loadEnvFile(file: string) {
   if (!existsSync(file)) return;

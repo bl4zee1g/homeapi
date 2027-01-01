@@ -1,5 +1,6 @@
+import { mkdirSync } from "node:fs";
 import SteamUser from "steam-user";
-import { config, persistRefreshToken } from "./config.ts";
+import { config, persistRefreshToken, STATE_DIR } from "./config.ts";
 import {
   fetchPlayerSummary,
   fetchProfileBase,
@@ -283,9 +284,11 @@ function startBot() {
     );
   }
 
+  mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
   const user = new SteamUser({
     autoRelogin: true,
     renewRefreshTokens: true,
+    dataDirectory: STATE_DIR,
   }) as unknown as SteamUserLike;
 
   // Steam's Status/RichPresence flags in ClientRequestFriendData currently
