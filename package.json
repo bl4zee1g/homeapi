@@ -1,0 +1,19 @@
+{
+  "name": "steambot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistent Steam presence bot and live API for bl4zee.dev",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "check": "bun build src/index.ts --target=bun --outdir=/tmp/steambot-build-check"
+  },
+  "dependencies": {
+    "steam-user": "5.3.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}
