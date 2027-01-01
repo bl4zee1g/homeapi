@@ -17,6 +17,13 @@ export type PlayerSummary = {
   primaryclanid?: string;
 };
 
+export type LevelBadge = {
+  shape: string;
+  color: string | null;
+  sprite: string | null;
+  offsetY: number;
+};
+
 export type ProfileBase = {
   profile: {
     persona: string;
@@ -27,6 +34,7 @@ export type ProfileBase = {
     location: string | null;
   };
   level: number | null;
+  levelBadge: LevelBadge | null;
   featuredBadge: {
     name: string;
     icon: string | null;
@@ -55,6 +63,103 @@ export type ProfileBase = {
     playtimeForever: number | null;
   }>;
 };
+
+const STEAM_LEVEL_SPRITE_BASE =
+  "https://community.akamai.steamstatic.com/public/shared/images/community/";
+const LEVEL_CIRCLE_COLORS = [
+  "#9b9b9b",
+  "#c02942",
+  "#d95b43",
+  "#fecc23",
+  "#467a3c",
+  "#4e8ddb",
+  "#7652c9",
+  "#c252c9",
+  "#542437",
+  "#997c52",
+];
+const LEVEL_SHAPES: ReadonlyArray<readonly [shape: string, file: string]> = [
+  ["hexagon", "levels_hexagons.png"],
+  ["shield", "levels_shields.png"],
+  ["books", "levels_books.png"],
+  ["chevrons", "levels_chevrons.png"],
+  ["circle-2", "levels_circle2.png"],
+  ["angle", "levels_angle.png"],
+  ["flag", "levels_flag.png"],
+  ["wings", "levels_wings.png"],
+  ["arrows", "levels_arrows.png"],
+  ["crystals", "levels_crystals.png"],
+  ["space", "levels_space.png"],
+  ["water-element", "levels_waterelement.png"],
+  ["fire-element", "levels_fireelement.png"],
+  ["earth-element", "levels_earthelement.png"],
+  ["air-element-1-2", "levels_airelement_1-2.png"],
+  ["air-element-3-4", "levels_airelement_3-4.png"],
+  ["air-element-5-6", "levels_airelement_5-6.png"],
+  ["air-element-7-8", "levels_airelement_7-8.png"],
+  ["air-element-9-10", "levels_airelement_9-10.png"],
+  ["geo-1-2", "levels_geo_1-2.png?v=2"],
+  ["geo-3-4", "levels_geo_3-4.png?v=2"],
+  ["geo-5-6", "levels_geo_5-6.png?v=2"],
+  ["geo-7-8", "levels_geo_7-8.png?v=2"],
+  ["geo-9-10", "levels_geo_9-10.png?v=2"],
+  ["mandala-1-2", "levels_mandala_1-2.png?v=2"],
+  ["mandala-3-4", "levels_mandala_3-4.png?v=2"],
+  ["mandala-5-6", "levels_mandala_5-6.png?v=2"],
+  ["mandala-7-8", "levels_mandala_7-8.png?v=2"],
+  ["mandala-9-10", "levels_mandala_9-10.png?v=2"],
+  ["spiro-1-2", "levels_spiro_1-2.png?v=2"],
+  ["spiro-3-4", "levels_spiro_3-4.png?v=2"],
+  ["spiro-5-6", "levels_spiro_5-6.png?v=2"],
+  ["spiro-7-8", "levels_spiro_7-8.png?v=2"],
+  ["spiro-9-10", "levels_spiro_9-10.png?v=2"],
+  ["patterns-1-2", "levels_patterns_1-2.png?v=2"],
+  ["patterns-3-4", "levels_patterns_3-4.png?v=2"],
+  ["patterns-5-6", "levels_patterns_5-6.png?v=2"],
+  ["patterns-7-8", "levels_patterns_7-8.png?v=2"],
+  ["patterns-9-10", "levels_patterns_9-10.png?v=2"],
+  ["shapes-1", "levels_shapes_1.png?v=2"],
+  ["shapes-2", "levels_shapes_2.png?v=2"],
+  ["shapes-3", "levels_shapes_3.png?v=2"],
+  ["shapes-4", "levels_shapes_4.png?v=2"],
+  ["shapes-5", "levels_shapes_5.png?v=2"],
+  ["grunge-1", "levels_grunge_1.png?v=2"],
+  ["grunge-2", "levels_grunge_2.png?v=2"],
+  ["grunge-3", "levels_grunge_3.png?v=2"],
+  ["grunge-4", "levels_grunge_4.png?v=2"],
+  ["grunge-5", "levels_grunge_5.png?v=2"],
+  ["halftone-1", "levels_halftone_1.png?v=2"],
+  ["halftone-2", "levels_halftone_2.png?v=2"],
+  ["halftone-3", "levels_halftone_3.png?v=2"],
+  ["dashes", "levels_5300_dashes.png"],
+  ["crosshatch", "levels_5400_crosshatch.png"],
+  ["spiral", "levels_5500_spiral.png"],
+  ["leaves", "levels_5600_leaves.png"],
+  ["mountain", "levels_5700_mountain.png"],
+  ["rain", "levels_5800_rain.png"],
+  ["tornado", "levels_5900_tornado.png"],
+  ["snowflake", "levels_6000_snowflake.png"],
+  ["crown", "levels_6100_crown.png"],
+];
+
+export function levelBadgeFor(level: number | null): LevelBadge | null {
+  if (level == null || !Number.isFinite(level) || level < 0) return null;
+  const value = Math.floor(level);
+  if (value < 100) {
+    const color =
+      LEVEL_CIRCLE_COLORS[Math.min(Math.floor(value / 10), LEVEL_CIRCLE_COLORS.length - 1)];
+    return { shape: "circle", color, sprite: null, offsetY: 0 };
+  }
+  const tier = Math.min(Math.floor(value / 100), LEVEL_SHAPES.length);
+  const [shape, file] = LEVEL_SHAPES[tier - 1];
+  const colorStep = Math.floor(value / 10) % 10;
+  return {
+    shape,
+    color: null,
+    sprite: `${STEAM_LEVEL_SPRITE_BASE}${file}`,
+    offsetY: colorStep * 32,
+  };
+}
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -524,6 +629,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
     throw new Error("profile game/badge counts not found");
   }
   const level = parseLevel(page);
+  const levelBadge = levelBadgeFor(level);
   const featuredBadge = parseFeaturedBadge(page);
   const avatarFrame = parseAvatarFrame(page);
 
@@ -574,6 +680,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
       avatarFrame,
     },
     level,
+    levelBadge,
     featuredBadge,
     favoriteGroup,
     stats: {

@@ -21,6 +21,7 @@ type Snapshot = {
     currentGame: string | null;
   };
   level: ProfileBase["level"];
+  levelBadge: ProfileBase["levelBadge"];
   featuredBadge: ProfileBase["featuredBadge"];
   favoriteGroup: ProfileBase["favoriteGroup"];
   stats: ProfileBase["stats"];
@@ -121,6 +122,7 @@ function rebuildSnapshot(base: ProfileBase) {
       currentGame: presence.currentGame,
     },
     level: base.level,
+    levelBadge: base.levelBadge,
     featuredBadge: base.featuredBadge,
     favoriteGroup: base.favoriteGroup,
     stats: base.stats,
