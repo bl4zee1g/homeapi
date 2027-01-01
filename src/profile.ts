@@ -15,13 +15,6 @@ export type PlayerSummary = {
   avatarfull?: string;
   avatarmedium?: string;
   primaryclanid?: string;
-  personastate?: number;
-  gameextrainfo?: string;
-};
-
-export type SummaryPresence = {
-  onlineState: "online" | "in-game" | "offline";
-  currentGame: string | null;
 };
 
 export type ProfileBase = {
@@ -61,7 +54,6 @@ export type ProfileBase = {
     playtime2Weeks: number | null;
     playtimeForever: number | null;
   }>;
-  summary: PlayerSummary;
 };
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -476,8 +468,6 @@ export async function fetchPlayerSummary(steamId: string): Promise<PlayerSummary
       typeof player.primaryclanid === "string" || typeof player.primaryclanid === "number"
         ? String(player.primaryclanid)
         : undefined,
-    personastate: typeof player.personastate === "number" ? player.personastate : undefined,
-    gameextrainfo: typeof player.gameextrainfo === "string" ? player.gameextrainfo : undefined,
   };
 }
 
@@ -516,14 +506,6 @@ export async function fetchRecentPlays(steamId: string) {
     });
   }
   return plays;
-}
-
-export function presenceFromSummary(summary: PlayerSummary): SummaryPresence {
-  const game = (summary.gameextrainfo || "").trim() || null;
-  return {
-    onlineState: game ? "in-game" : summary.personastate ? "online" : "offline",
-    currentGame: game,
-  };
 }
 
 export async function fetchProfileBase(): Promise<ProfileBase> {
@@ -608,6 +590,5 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
     comments,
     commentCount,
     recentPlays,
-    summary,
   };
 }

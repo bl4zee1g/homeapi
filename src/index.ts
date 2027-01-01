@@ -2,10 +2,8 @@ import { mkdirSync } from "node:fs";
 import SteamUser from "steam-user";
 import { config, persistRefreshToken, STATE_DIR } from "./config.ts";
 import {
-  fetchPlayerSummary,
   fetchProfileBase,
   fetchRecentPlays,
-  presenceFromSummary,
   type ProfileBase,
 } from "./profile.ts";
 
@@ -14,7 +12,6 @@ type OnlineState = "online" | "in-game" | "offline";
 type Presence = {
   onlineState: OnlineState;
   currentGame: string | null;
-  source: "api" | "bot" | null;
 };
 
 type Snapshot = {
@@ -61,7 +58,7 @@ const encoder = new TextEncoder();
 const sseClients = new Set<SseController>();
 
 let snapshot: Snapshot | null = null;
-let presence: Presence = { onlineState: "offline", currentGame: null, source: null };
+let presence: Presence = { onlineState: "offline", currentGame: null };
 let botConnected = false;
 let friendOk = false;
 let botError: string | null = null;
@@ -138,7 +135,7 @@ function applyPresence(next: Presence) {
     presence.onlineState !== next.onlineState ||
     presence.currentGame !== next.currentGame;
   const previous = presence;
-  presence = { ...next, source: next.source ?? presence.source };
+  presence = { ...next };
   if (snapshot) {
     snapshot.profile.onlineState = next.onlineState;
     snapshot.profile.currentGame = next.currentGame;
@@ -173,21 +170,6 @@ function updateIdentity(persona: string | null, avatar: string | null): boolean 
   return changed;
 }
 
-async function refreshPresenceFromApi() {
-  try {
-    const summary = await fetchPlayerSummary(targetSteamId);
-    const persona = typeof summary.personaname === "string" ? summary.personaname : null;
-    const avatar =
-      (typeof summary.avatarfull === "string" && summary.avatarfull) ||
-      (typeof summary.avatarmedium === "string" && summary.avatarmedium) ||
-      null;
-    updateIdentity(persona, avatar);
-    applyPresence({ ...presenceFromSummary(summary), source: "api" });
-  } catch (error) {
-    console.error(`[steambot] presence sync failed: ${messageOf(error)}`);
-  }
-}
-
 async function refreshRecentPlays() {
   try {
     const plays = await fetchRecentPlays(targetSteamId);
@@ -220,9 +202,6 @@ async function refreshProfileBase() {
   refreshInFlight = (async () => {
     try {
       const base = await fetchProfileBase();
-      if (presence.source !== "bot") {
-        presence = { ...presenceFromSummary(base.summary), source: "api" };
-      }
       rebuildSnapshot(base);
       profileError = null;
       broadcast();
@@ -277,8 +256,7 @@ function handleBotPersona(rawPersona: unknown) {
         : "offline"
       : presence.onlineState;
   const currentGame = inGame ? (gameName ?? null) : null;
-  applyPresence({ onlineState, currentGame, source: "bot" });
-  if (inGame && !gameName) void refreshPresenceFromApi();
+  applyPresence({ onlineState, currentGame });
 }
 
 function startBot() {
@@ -337,7 +315,6 @@ function startBot() {
     } catch (error) {
       console.error(`[steambot] setPersona failed: ${messageOf(error)}`);
     }
-    void refreshPresenceFromApi();
     broadcast();
   });
 
@@ -479,10 +456,6 @@ console.log(`[steambot] API listening on http://${config.host}:${server.port}`);
 
 startBot();
 void refreshProfileBase();
-
-setInterval(() => {
-  if (botConnected) void refreshPresenceFromApi();
-}, config.presencePollMs);
 
 setInterval(() => {
   if (!currentError()) void refreshRecentPlays();
