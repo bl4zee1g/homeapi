@@ -35,6 +35,7 @@ export type ProfileBase = {
     avatar: string | null;
     avatarFrame: { static: string | null; animated: string | null } | null;
     background: string | null;
+    backgroundVideo: string | null;
     steamId64: string;
     memberSince: string | null;
     location: string | null;
@@ -364,22 +365,35 @@ function parseLevel(page: string): number | null {
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
-function parseProfileBackground(page: string): string | null {
+function parseProfileBackground(page: string): {
+  poster: string | null;
+  video: string | null;
+} {
   const animated = page.match(
-    /<div class="profile_animated_background">\s*<video[^>]*poster="([^"]+)"/,
+    /<div class="profile_animated_background">([\s\S]*?)<\/div>/,
   );
   if (animated) {
-    const poster = decodeEntities(animated[1]);
-    if (isSteamstatic(poster)) return poster;
+    const body = animated[1];
+    const posterMatch = body.match(/<video[^>]*poster="([^"]+)"/);
+    const videoMatch =
+      body.match(/<source[^>]*src="([^"]+)"/) ||
+      body.match(/<video[^>]*src="([^"]+)"/);
+    const poster = posterMatch ? decodeEntities(posterMatch[1]) : null;
+    const video = videoMatch ? decodeEntities(videoMatch[1]) : null;
+    const validPoster = poster && isSteamstatic(poster) ? poster : null;
+    const validVideo = video && isSteamstatic(video) ? video : null;
+    if (validPoster || validVideo) {
+      return { poster: validPoster, video: validVideo };
+    }
   }
   const staticMatch = page.match(
     /profile_page has_profile_background[\s\S]{0,400}?style="[^"]*background-image:\s*url\(['"]?([^'")]+)/,
   );
   if (staticMatch) {
     const background = decodeEntities(staticMatch[1]);
-    if (isSteamstatic(background)) return background;
+    if (isSteamstatic(background)) return { poster: background, video: null };
   }
-  return null;
+  return { poster: null, video: null };
 }
 
 function parseFeaturedBadge(page: string) {
@@ -721,7 +735,8 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
   const levelBadge = levelBadgeFor(level);
   const featuredBadge = parseFeaturedBadge(page);
   const avatarFrame = parseAvatarFrame(page);
-  const background = parseProfileBackground(page);
+  const { poster: background, video: backgroundVideo } =
+    parseProfileBackground(page);
 
   let { comments, total: commentCount } = parseComments(page);
   if (commentCount && comments.length < COMMENTS_SHOWN) {
@@ -769,6 +784,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
       avatar: summary.avatarfull || summary.avatarmedium || profile.avatar,
       avatarFrame,
       background,
+      backgroundVideo,
     },
     level,
     levelBadge,
