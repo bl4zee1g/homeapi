@@ -24,11 +24,17 @@ export type LevelBadge = {
   offsetY: number;
 };
 
+export type SteamAchievements = {
+  achieved: number;
+  total: number;
+};
+
 export type ProfileBase = {
   profile: {
     persona: string;
     avatar: string | null;
     avatarFrame: { static: string | null; animated: string | null } | null;
+    background: string | null;
     steamId64: string;
     memberSince: string | null;
     location: string | null;
@@ -61,6 +67,7 @@ export type ProfileBase = {
     cover: string | null;
     playtime2Weeks: number | null;
     playtimeForever: number | null;
+    achievements: SteamAchievements | null;
   }>;
 };
 
@@ -357,6 +364,24 @@ function parseLevel(page: string): number | null {
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
+function parseProfileBackground(page: string): string | null {
+  const animated = page.match(
+    /<div class="profile_animated_background">\s*<video[^>]*poster="([^"]+)"/,
+  );
+  if (animated) {
+    const poster = decodeEntities(animated[1]);
+    if (isSteamstatic(poster)) return poster;
+  }
+  const staticMatch = page.match(
+    /profile_page has_profile_background[\s\S]{0,400}?style="[^"]*background-image:\s*url\(['"]?([^'")]+)/,
+  );
+  if (staticMatch) {
+    const background = decodeEntities(staticMatch[1]);
+    if (isSteamstatic(background)) return background;
+  }
+  return null;
+}
+
 function parseFeaturedBadge(page: string) {
   const block = page.match(
     /<div class="profile_header_badge">([\s\S]*?)<\/div>\s*<div class="profile_header_actions">/,
@@ -576,6 +601,63 @@ export async function fetchPlayerSummary(steamId: string): Promise<PlayerSummary
   };
 }
 
+const ACHIEVEMENT_CACHE_MS = 60_000;
+const achievementCache = new Map<
+  number,
+  { value: SteamAchievements | null; expiresAt: number }
+>();
+
+async function fetchAchievements(
+  steamId: string,
+  appId: number,
+): Promise<SteamAchievements | null> {
+  const now = Date.now();
+  const cached = achievementCache.get(appId);
+  if (cached && cached.expiresAt > now) return cached.value;
+  let result: SteamAchievements | null = null;
+  try {
+    const query = new URLSearchParams({
+      key: steamApiKey(),
+      steamid: steamId,
+      appid: String(appId),
+      l: "english",
+    });
+    const data = await fetchJson(
+      `https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/?${query}`,
+    );
+    const playerstats =
+      typeof data === "object" && data !== null && "playerstats" in data
+        ? data.playerstats
+        : undefined;
+    if (
+      typeof playerstats === "object" &&
+      playerstats !== null &&
+      !Array.isArray(playerstats) &&
+      playerstats.success === true &&
+      "achievements" in playerstats &&
+      Array.isArray(playerstats.achievements)
+    ) {
+      const total = playerstats.achievements.length;
+      if (total > 0) {
+        const achieved = playerstats.achievements.filter(
+          (achievement) =>
+            typeof achievement === "object" &&
+            achievement !== null &&
+            "achieved" in achievement &&
+            achievement.achieved === 1,
+        ).length;
+        result = { achieved, total };
+      }
+    }
+  } catch (error) {
+    console.error(
+      `[steambot] achievements fetch failed for ${appId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  achievementCache.set(appId, { value: result, expiresAt: now + ACHIEVEMENT_CACHE_MS });
+  return result;
+}
+
 export async function fetchRecentPlays(steamId: string) {
   const query = new URLSearchParams({
     key: steamApiKey(),
@@ -608,8 +690,15 @@ export async function fetchRecentPlays(steamId: string) {
         : null,
       playtime2Weeks: typeof game.playtime_2weeks === "number" ? game.playtime_2weeks : null,
       playtimeForever: typeof game.playtime_forever === "number" ? game.playtime_forever : null,
+      achievements: null,
     });
   }
+  await Promise.all(
+    plays.map(async (play) => {
+      if (play.appId == null) return;
+      play.achievements = await fetchAchievements(steamId, play.appId);
+    }),
+  );
   return plays;
 }
 
@@ -632,6 +721,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
   const levelBadge = levelBadgeFor(level);
   const featuredBadge = parseFeaturedBadge(page);
   const avatarFrame = parseAvatarFrame(page);
+  const background = parseProfileBackground(page);
 
   let { comments, total: commentCount } = parseComments(page);
   if (commentCount && comments.length < COMMENTS_SHOWN) {
@@ -678,6 +768,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
       persona: summary.personaname || profile.persona,
       avatar: summary.avatarfull || summary.avatarmedium || profile.avatar,
       avatarFrame,
+      background,
     },
     level,
     levelBadge,
