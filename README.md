@@ -3,10 +3,12 @@
 Persistent Steam presence service for [bl4zee.dev](https://bl4zee.dev).
 
 - Keeps a Steam client connection as a bot account that is friends with the
-  public account, using friend persona/game events when Steam delivers them.
-- Reconciles presence through the official Steam Web API so the display stays
-  current even if a friend event is missed or a limited bot account cannot see
-  friend presence over the client protocol.
+  public account. Presence and game changes come from Steam's
+  `ClientPersonaState` friend events, subscribed with safe
+  `ClientRequestFriendData` flags (Status/RichPresence excluded because of
+  node-steam-user PR #544).
+- Reconciles presence through the official Steam Web API every five minutes as
+  a safety net for missed events or a reconnect.
 - Serves the Steam stats snapshot, latest profile comments, featured badge,
   favourite group, avatar frame and recent plays through a small Bun HTTP/SSE
   service on `127.0.0.1:1343`.

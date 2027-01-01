@@ -37,6 +37,7 @@ type SteamUserLike = {
   logOn(details: Record<string, unknown>): void;
   logOff(): void;
   setPersona(state: number, name?: string): void;
+  _send?: (msg: number, body: Record<string, unknown>) => void;
   getPersonas?: (
     steamids: unknown,
     callback?: (err: Error | null, result: { personas: Record<string, unknown> }) => void,
@@ -50,6 +51,12 @@ type SseController = ReadableStreamDefaultController<Uint8Array>;
 type SteamIdLike = { getSteamID64(): string };
 
 const targetSteamId = config.targetSteamId64;
+// ClientRequestFriendData flags minus the two flags broken by node-steam-user
+// PR #544: requesting Status can return bad persona state and RichPresence can
+// clear a friend's rich presence. Normal ClientPersonaState updates still carry
+// the correct state and game for online friends.
+const FRIEND_DATA_FLAGS =
+  (2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 8192 | 16384) >>> 0;
 const encoder = new TextEncoder();
 const sseClients = new Set<SseController>();
 
@@ -247,9 +254,13 @@ function handleBotPersona(rawPersona: unknown) {
   const rawGameId =
     typeof persona.game_played_app_id === "number"
       ? persona.game_played_app_id
-      : typeof persona.gameid === "number"
-        ? persona.gameid
-        : null;
+      : typeof persona.game_played_app_id === "string" && /^\d+$/.test(persona.game_played_app_id)
+        ? Number(persona.game_played_app_id)
+        : typeof persona.gameid === "number"
+          ? persona.gameid
+          : typeof persona.gameid === "string" && /^\d+$/.test(persona.gameid)
+            ? Number(persona.gameid)
+            : null;
   const gameId = rawGameId && rawGameId > 0 ? rawGameId : null;
   const gameName =
     typeof persona.game_name === "string" && persona.game_name.trim()
@@ -267,6 +278,7 @@ function handleBotPersona(rawPersona: unknown) {
       : presence.onlineState;
   const currentGame = inGame ? (gameName ?? null) : null;
   applyPresence({ onlineState, currentGame, source: "bot" });
+  if (inGame && !gameName) void refreshPresenceFromApi();
 }
 
 function startBot() {
@@ -291,10 +303,18 @@ function startBot() {
     dataDirectory: STATE_DIR,
   }) as unknown as SteamUserLike;
 
-  // Steam's Status/RichPresence flags in ClientRequestFriendData currently
-  // corrupt persona state (node-steam-user PR #544). We don't need getPersonas:
-  // profile data comes from HTML/Web API and presence is reconciled below.
+  // Friends-list loading calls getPersonas() for the whole list. Request only
+  // the target friend, without the broken Status/RichPresence flags; otherwise
+  // the bot never subscribes to the target's ClientPersonaState updates.
   user.getPersonas = (_steamids, callback) => {
+    try {
+      user._send?.(815, {
+        friends: [targetSteamId],
+        persona_state_requested: FRIEND_DATA_FLAGS,
+      });
+    } catch (error) {
+      console.error(`[steambot] friend persona request failed: ${messageOf(error)}`);
+    }
     const result = { personas: {} };
     if (typeof callback === "function") callback(null, result);
     return Promise.resolve(result);

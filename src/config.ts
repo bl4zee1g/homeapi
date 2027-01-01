@@ -47,7 +47,7 @@ export const config = {
   steamId: (process.env.STEAM_STEAM_ID || "").trim(),
   profileRefreshMs: num(process.env.PROFILE_REFRESH_MS, 5 * 60 * 1000),
   recentPlaysRefreshMs: num(process.env.RECENT_PLAYS_REFRESH_MS, 2 * 60 * 1000),
-  presencePollMs: num(process.env.PRESENCE_POLL_MS, 15 * 1000),
+  presencePollMs: num(process.env.PRESENCE_POLL_MS, 5 * 60 * 1000),
 };
 
 export function persistRefreshToken(token: string) {
