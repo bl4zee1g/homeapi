@@ -12,6 +12,12 @@ import {
   normalizeRichPresence,
   type RichPresenceDetails,
 } from "./richPresence.ts";
+import {
+  getDiscordError,
+  getDiscordSnapshot,
+  startDiscordTracker,
+  stopDiscordTracker,
+} from "./discord.ts";
 
 type OnlineState = "online" | "in-game" | "offline";
 
@@ -76,6 +82,7 @@ const FRIEND_DATA_FLAGS =
   (2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 8192 | 16384) >>> 0;
 const encoder = new TextEncoder();
 const sseClients = new Set<SseController>();
+const discordSseClients = new Set<SseController>();
 
 let snapshot: Snapshot | null = null;
 let presence: Presence = {
@@ -134,6 +141,26 @@ function broadcast() {
       writeCurrentState(controller);
     } catch {
       sseClients.delete(controller);
+    }
+  }
+}
+
+function writeDiscordState(controller: SseController) {
+  const error = getDiscordError();
+  const snapshot = getDiscordSnapshot();
+  if (!error && snapshot) {
+    writeSse(controller, "snapshot", snapshot);
+  } else {
+    writeSse(controller, "unavailable", { error: error || "Discord data is unavailable." });
+  }
+}
+
+function broadcastDiscord() {
+  for (const controller of discordSseClients) {
+    try {
+      writeDiscordState(controller);
+    } catch {
+      discordSseClients.delete(controller);
     }
   }
 }
@@ -469,6 +496,7 @@ function startBot() {
     } catch {
       // ignore shutdown errors
     }
+    stopDiscordTracker();
     setTimeout(() => process.exit(0), 300);
   };
   process.on("SIGTERM", shutdown);
@@ -495,6 +523,41 @@ const server = Bun.serve({
       const error = currentError();
       if (error || !snapshot) return jsonResponse({ error: error || "Steam data is unavailable." }, 503);
       return jsonResponse(snapshot);
+    }
+    if (url.pathname === "/api/discord" || url.pathname === "/api/discord/") {
+      const error = getDiscordError();
+      const snapshot = getDiscordSnapshot();
+      if (error || !snapshot) return jsonResponse({ error: error || "Discord data is unavailable." }, 503);
+      return jsonResponse(snapshot);
+    }
+    if (url.pathname === "/api/discord/events") {
+      let clientController: SseController | null = null;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          clientController = controller;
+          discordSseClients.add(controller);
+          writeDiscordState(controller);
+          request.signal.addEventListener("abort", () => {
+            discordSseClients.delete(controller);
+            try {
+              controller.close();
+            } catch {
+              // already closed
+            }
+          });
+        },
+        cancel() {
+          if (clientController) discordSseClients.delete(clientController);
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
     }
     if (url.pathname === "/api/steam/events") {
       let clientController: SseController | null = null;
@@ -527,6 +590,7 @@ const server = Bun.serve({
     }
     if (url.pathname === "/healthz") {
       const error = currentError();
+      const discordError = getDiscordError();
       return jsonResponse(
         {
           ok: !error,
@@ -534,6 +598,11 @@ const server = Bun.serve({
           friendOk,
           snapshot: Boolean(snapshot),
           error,
+          discord: {
+            ok: !discordError,
+            snapshot: Boolean(getDiscordSnapshot()),
+            error: discordError,
+          },
         },
         error ? 503 : 200,
       );
@@ -545,6 +614,7 @@ const server = Bun.serve({
 console.log(`[homeapi] API listening on http://${config.host}:${server.port}`);
 
 startBot();
+startDiscordTracker(broadcastDiscord);
 void refreshProfileBase();
 
 setInterval(() => {
@@ -567,6 +637,13 @@ setInterval(() => {
       controller.enqueue(encoder.encode(": keepalive\n\n"));
     } catch {
       sseClients.delete(controller);
+    }
+  }
+  for (const controller of discordSseClients) {
+    try {
+      controller.enqueue(encoder.encode(": keepalive\n\n"));
+    } catch {
+      discordSseClients.delete(controller);
     }
   }
 }, 15000);

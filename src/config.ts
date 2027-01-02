@@ -47,6 +47,8 @@ export const config = {
   steamId: (process.env.STEAM_STEAM_ID || "").trim(),
   profileRefreshMs: num(process.env.PROFILE_REFRESH_MS, 5 * 60 * 1000),
   recentPlaysRefreshMs: num(process.env.RECENT_PLAYS_REFRESH_MS, 2 * 60 * 1000),
+  discordUserId: (process.env.DISCORD_USER_ID || "502866937617973260").trim(),
+  lanyardWsUrl: (process.env.LANYARD_WS_URL || "wss://api.lanyard.rest/socket").trim(),
 };
 
 export function persistRefreshToken(token: string) {
