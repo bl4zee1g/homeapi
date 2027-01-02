@@ -7,6 +7,11 @@ import {
   type ProfileBase,
 } from "./profile.ts";
 import { recordLastPlayed } from "./lastPlayed.ts";
+import {
+  buildRichPresenceDetails,
+  normalizeRichPresence,
+  type RichPresenceDetails,
+} from "./richPresence.ts";
 
 type OnlineState = "online" | "in-game" | "offline";
 
@@ -14,6 +19,7 @@ type Presence = {
   onlineState: OnlineState;
   currentGame: string | null;
   currentGameId: number | null;
+  currentGameDetails: RichPresenceDetails | null;
 };
 
 type Snapshot = {
@@ -21,6 +27,7 @@ type Snapshot = {
   profile: ProfileBase["profile"] & {
     onlineState: OnlineState;
     currentGame: string | null;
+    currentGameDetails: RichPresenceDetails | null;
   };
   level: ProfileBase["level"];
   levelBadge: ProfileBase["levelBadge"];
@@ -42,6 +49,16 @@ type SteamUserLike = {
     steamids: unknown,
     callback?: (err: Error | null, result: { personas: Record<string, unknown> }) => void,
   ) => Promise<{ personas: Record<string, unknown> }>;
+  requestRichPresence?: (
+    appid: number,
+    steamIDs: unknown,
+    language?: string,
+  ) => Promise<{
+    users: Record<
+      string,
+      { richPresence?: Record<string, string>; localizedString?: string | null }
+    >;
+  }>;
   steamID?: { getSteamID64(): string };
   myFriends?: Record<string, number>;
 };
@@ -61,7 +78,13 @@ const encoder = new TextEncoder();
 const sseClients = new Set<SseController>();
 
 let snapshot: Snapshot | null = null;
-let presence: Presence = { onlineState: "offline", currentGame: null, currentGameId: null };
+let presence: Presence = {
+  onlineState: "offline",
+  currentGame: null,
+  currentGameId: null,
+  currentGameDetails: null,
+};
+let activeUser: SteamUserLike | null = null;
 let botConnected = false;
 let friendOk = false;
 let botError: string | null = null;
@@ -122,6 +145,7 @@ function rebuildSnapshot(base: ProfileBase) {
       ...base.profile,
       onlineState: presence.onlineState,
       currentGame: presence.currentGame,
+      currentGameDetails: presence.currentGameDetails,
     },
     level: base.level,
     levelBadge: base.levelBadge,
@@ -135,10 +159,13 @@ function rebuildSnapshot(base: ProfileBase) {
 }
 
 function applyPresence(next: Presence) {
+  const detailsChanged =
+    JSON.stringify(presence.currentGameDetails) !== JSON.stringify(next.currentGameDetails);
   const changed =
     presence.onlineState !== next.onlineState ||
     presence.currentGame !== next.currentGame ||
-    presence.currentGameId !== next.currentGameId;
+    presence.currentGameId !== next.currentGameId ||
+    detailsChanged;
   const previous = presence;
   presence = { ...next };
   const nowUnix = Math.floor(Date.now() / 1000);
@@ -151,6 +178,7 @@ function applyPresence(next: Presence) {
   if (snapshot) {
     snapshot.profile.onlineState = next.onlineState;
     snapshot.profile.currentGame = next.currentGame;
+    snapshot.profile.currentGameDetails = next.currentGameDetails;
     if (changed) snapshot.updated = nowIso();
   }
   if (changed) {
@@ -160,7 +188,28 @@ function applyPresence(next: Presence) {
       scheduleRecentPlaysRefresh(5000);
       scheduleRecentPlaysRefresh(30000);
     }
+    if (next.currentGameId != null && next.currentGameId !== previous.currentGameId) {
+      if (activeUser) void refreshRichPresence(activeUser, next.currentGameId);
+    }
     broadcast();
+  }
+}
+
+async function refreshRichPresence(user: SteamUserLike, gameId: number) {
+  if (!user.requestRichPresence) return;
+  try {
+    const response = await user.requestRichPresence(gameId, [targetSteamId], "english");
+    const entry = response.users?.[targetSteamId];
+    if (!entry || presence.currentGameId !== gameId) return;
+    const fields = normalizeRichPresence(entry.richPresence);
+    const details = buildRichPresenceDetails(
+      typeof entry.localizedString === "string" ? entry.localizedString : null,
+      fields,
+    );
+    if (!details) return;
+    applyPresence({ ...presence, currentGameDetails: details });
+  } catch {
+    // Rich presence is best-effort; some games/apps do not publish it.
   }
 }
 
@@ -242,6 +291,11 @@ function handleBotPersona(rawPersona: unknown) {
   updateIdentity(personaName, avatar);
 
   const hasState = typeof persona.persona_state === "number";
+  const richPresenceFields = normalizeRichPresence(persona.rich_presence);
+  const richPresenceString =
+    typeof persona.rich_presence_string === "string" && persona.rich_presence_string.trim()
+      ? persona.rich_presence_string.trim()
+      : null;
   const rawGameId =
     typeof persona.game_played_app_id === "number"
       ? persona.game_played_app_id
@@ -268,10 +322,16 @@ function handleBotPersona(rawPersona: unknown) {
         : "offline"
       : presence.onlineState;
   const currentGame = inGame ? (gameName ?? null) : null;
+  const incomingDetails = buildRichPresenceDetails(richPresenceString, richPresenceFields);
+  const keepDetails =
+    inGame && gameId != null && gameId === presence.currentGameId
+      ? presence.currentGameDetails
+      : null;
   applyPresence({
     onlineState,
     currentGame,
     currentGameId: inGame ? gameId : null,
+    currentGameDetails: inGame ? (incomingDetails ?? keepDetails) : null,
   });
 }
 
@@ -296,6 +356,7 @@ function startBot() {
     renewRefreshTokens: true,
     dataDirectory: STATE_DIR,
   }) as unknown as SteamUserLike;
+  activeUser = user;
 
   // Friends-list loading calls getPersonas() for the whole list. Request only
   // the target friend, without the broken Status/RichPresence flags; otherwise
@@ -325,6 +386,7 @@ function startBot() {
     botConnected = true;
     botError = null;
     friendOk = true;
+    activeUser = user;
     console.log(`[homeapi] logged on as ${user.steamID?.getSteamID64() || "unknown"}`);
     try {
       user.setPersona(1);
@@ -362,6 +424,7 @@ function startBot() {
   user.on("disconnected", (eresult: unknown, message: unknown) => {
     botConnected = false;
     friendOk = false;
+    activeUser = null;
     botError = "Steam bot disconnected — reconnecting.";
     console.warn(`[homeapi] disconnected (${String(eresult)}): ${String(message ?? "")}`);
     broadcast();
@@ -476,6 +539,12 @@ void refreshProfileBase();
 setInterval(() => {
   if (!currentError()) void refreshRecentPlays();
 }, config.recentPlaysRefreshMs);
+
+setInterval(() => {
+  if (presence.currentGameId != null && activeUser) {
+    void refreshRichPresence(activeUser, presence.currentGameId);
+  }
+}, 30000);
 
 setInterval(() => {
   void refreshProfileBase();
