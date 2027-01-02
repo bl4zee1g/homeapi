@@ -68,6 +68,7 @@ export type ProfileBase = {
     cover: string | null;
     playtime2Weeks: number | null;
     playtimeForever: number | null;
+    lastPlayedAt: string | null;
     achievements: SteamAchievements | null;
   }>;
 };
@@ -466,7 +467,7 @@ async function fetchFavoriteGroup(summary: PlayerSummary) {
     );
   } catch (error) {
     console.error(
-      `[steambot] favorite group fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+      `[homeapi] favorite group fetch failed: ${error instanceof Error ? error.message : String(error)}`,
     );
     return null;
   }
@@ -665,11 +666,42 @@ async function fetchAchievements(
     }
   } catch (error) {
     console.error(
-      `[steambot] achievements fetch failed for ${appId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[homeapi] achievements fetch failed for ${appId}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   achievementCache.set(appId, { value: result, expiresAt: now + ACHIEVEMENT_CACHE_MS });
   return result;
+}
+
+async function fetchOwnedLastPlayed(steamId: string): Promise<Map<number, number>> {
+  const query = new URLSearchParams({
+    key: steamApiKey(),
+    steamid: steamId,
+    format: "json",
+    include_appinfo: "0",
+    include_played_free_games: "1",
+  });
+  const data = await fetchJson(
+    `https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?${query}`,
+  );
+  const response =
+    typeof data === "object" && data !== null && "response" in data
+      ? data.response
+      : undefined;
+  const games =
+    typeof response === "object" && response !== null && "games" in response
+      ? response.games
+      : undefined;
+  const lastPlayed = new Map<number, number>();
+  if (!Array.isArray(games)) return lastPlayed;
+  for (const raw of games) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const game = raw as Record<string, unknown>;
+    const appId = typeof game.appid === "number" ? game.appid : null;
+    const unix = typeof game.rtime_last_played === "number" ? game.rtime_last_played : 0;
+    if (appId != null && unix > 0) lastPlayed.set(appId, unix);
+  }
+  return lastPlayed;
 }
 
 export async function fetchRecentPlays(steamId: string) {
@@ -677,11 +709,18 @@ export async function fetchRecentPlays(steamId: string) {
     key: steamApiKey(),
     steamid: steamId,
     format: "json",
-    count: String(RECENT_PLAYS_SHOWN),
   });
-  const data = await fetchJson(
-    `https://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v1/?${query}`,
-  );
+  const [data, lastPlayedByApp] = await Promise.all([
+    fetchJson(
+      `https://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v1/?${query}`,
+    ),
+    fetchOwnedLastPlayed(steamId).catch((error) => {
+      console.error(
+        `[homeapi] owned-games last-played fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return new Map<number, number>();
+    }),
+  ]);
   const response =
     typeof data === "object" && data !== null && "response" in data
       ? data.response
@@ -696,6 +735,7 @@ export async function fetchRecentPlays(steamId: string) {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
     const game = raw as Record<string, unknown>;
     const appId = typeof game.appid === "number" ? game.appid : null;
+    const lastPlayedUnix = appId != null ? lastPlayedByApp.get(appId) : undefined;
     plays.push({
       appId,
       game: typeof game.name === "string" ? game.name : null,
@@ -704,16 +744,25 @@ export async function fetchRecentPlays(steamId: string) {
         : null,
       playtime2Weeks: typeof game.playtime_2weeks === "number" ? game.playtime_2weeks : null,
       playtimeForever: typeof game.playtime_forever === "number" ? game.playtime_forever : null,
+      lastPlayedAt: lastPlayedUnix
+        ? new Date(lastPlayedUnix * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")
+        : null,
       achievements: null,
     });
   }
+  plays.sort((a, b) => {
+    const aTime = a.lastPlayedAt ? Date.parse(a.lastPlayedAt) : 0;
+    const bTime = b.lastPlayedAt ? Date.parse(b.lastPlayedAt) : 0;
+    return bTime - aTime;
+  });
+  const shown = plays.slice(0, RECENT_PLAYS_SHOWN);
   await Promise.all(
-    plays.map(async (play) => {
+    shown.map(async (play) => {
       if (play.appId == null) return;
       play.achievements = await fetchAchievements(steamId, play.appId);
     }),
   );
-  return plays;
+  return shown;
 }
 
 export async function fetchProfileBase(): Promise<ProfileBase> {
@@ -767,7 +816,7 @@ export async function fetchProfileBase(): Promise<ProfileBase> {
       }
     } catch (error) {
       console.error(
-        `[steambot] extra comments fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+        `[homeapi] extra comments fetch failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

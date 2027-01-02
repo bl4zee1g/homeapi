@@ -145,7 +145,7 @@ function applyPresence(next: Presence) {
   }
   if (changed) {
     const suffix = next.currentGame ? ` (${next.currentGame})` : "";
-    console.log(`[steambot] presence: ${next.onlineState}${suffix}`);
+    console.log(`[homeapi] presence: ${next.onlineState}${suffix}`);
     if (previous.onlineState === "in-game" && next.onlineState !== "in-game") {
       scheduleRecentPlaysRefresh(5000);
       scheduleRecentPlaysRefresh(30000);
@@ -181,7 +181,7 @@ async function refreshRecentPlays() {
       broadcast();
     }
   } catch (error) {
-    console.error(`[steambot] recent plays refresh failed: ${messageOf(error)}`);
+    console.error(`[homeapi] recent plays refresh failed: ${messageOf(error)}`);
   }
 }
 
@@ -209,7 +209,7 @@ async function refreshProfileBase() {
       broadcast();
     } catch (error) {
       const message = messageOf(error);
-      console.error(`[steambot] profile refresh failed: ${message}`);
+      console.error(`[homeapi] profile refresh failed: ${message}`);
       if (!snapshot) {
         profileError = message;
         broadcast();
@@ -266,13 +266,13 @@ function startBot() {
   const hasWebToken = Boolean(config.webLogonToken && config.accountName && config.steamId);
   if (!hasRefreshToken && !hasWebToken) {
     botError = "Steam bot login is not configured.";
-    console.error(`[steambot] ${botError}`);
+    console.error(`[homeapi] ${botError}`);
     broadcast();
     return;
   }
   if (!hasRefreshToken) {
     console.warn(
-      "[steambot] no STEAM_REFRESH_TOKEN configured; using temporary web logon token (will expire)",
+      "[homeapi] no STEAM_REFRESH_TOKEN configured; using temporary web logon token (will expire)",
     );
   }
 
@@ -293,7 +293,7 @@ function startBot() {
         persona_state_requested: FRIEND_DATA_FLAGS,
       });
     } catch (error) {
-      console.error(`[steambot] friend persona request failed: ${messageOf(error)}`);
+      console.error(`[homeapi] friend persona request failed: ${messageOf(error)}`);
     }
     const result = { personas: {} };
     if (typeof callback === "function") callback(null, result);
@@ -303,7 +303,7 @@ function startBot() {
   user.on("refreshToken", (token: unknown) => {
     if (typeof token === "string" && token) {
       persistRefreshToken(token);
-      console.log("[steambot] persisted renewed Steam refresh token");
+      console.log("[homeapi] persisted renewed Steam refresh token");
     }
   });
 
@@ -311,11 +311,11 @@ function startBot() {
     botConnected = true;
     botError = null;
     friendOk = true;
-    console.log(`[steambot] logged on as ${user.steamID?.getSteamID64() || "unknown"}`);
+    console.log(`[homeapi] logged on as ${user.steamID?.getSteamID64() || "unknown"}`);
     try {
       user.setPersona(1);
     } catch (error) {
-      console.error(`[steambot] setPersona failed: ${messageOf(error)}`);
+      console.error(`[homeapi] setPersona failed: ${messageOf(error)}`);
     }
     broadcast();
   });
@@ -325,7 +325,7 @@ function startBot() {
     friendOk = relationship === 3;
     if (!friendOk) {
       console.error(
-        `[steambot] target ${targetSteamId} is not a friend (relationship=${relationship ?? "missing"})`,
+        `[homeapi] target ${targetSteamId} is not a friend (relationship=${relationship ?? "missing"})`,
       );
     }
     broadcast();
@@ -335,7 +335,7 @@ function startBot() {
     if (!isSteamIdLike(sid) || sid.getSteamID64() !== targetSteamId) return;
     friendOk = relationship === 3;
     if (!friendOk) {
-      console.error(`[steambot] friendship with ${targetSteamId} changed to ${String(relationship)}`);
+      console.error(`[homeapi] friendship with ${targetSteamId} changed to ${String(relationship)}`);
     }
     broadcast();
   });
@@ -349,7 +349,7 @@ function startBot() {
     botConnected = false;
     friendOk = false;
     botError = "Steam bot disconnected — reconnecting.";
-    console.warn(`[steambot] disconnected (${String(eresult)}): ${String(message ?? "")}`);
+    console.warn(`[homeapi] disconnected (${String(eresult)}): ${String(message ?? "")}`);
     broadcast();
   });
 
@@ -357,7 +357,7 @@ function startBot() {
     botConnected = false;
     friendOk = false;
     botError = "Steam bot login failed — check homelab logs.";
-    console.error(`[steambot] Steam error: ${messageOf(error)}`);
+    console.error(`[homeapi] Steam error: ${messageOf(error)}`);
     broadcast();
   });
 
@@ -454,7 +454,7 @@ const server = Bun.serve({
   },
 });
 
-console.log(`[steambot] API listening on http://${config.host}:${server.port}`);
+console.log(`[homeapi] API listening on http://${config.host}:${server.port}`);
 
 startBot();
 void refreshProfileBase();

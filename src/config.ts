@@ -72,7 +72,7 @@ export function persistRefreshToken(token: string) {
     renameSync(tmp, ENV_FILE);
   } catch (error) {
     console.error(
-      "[steambot] failed to persist renew refresh token:",
+      "[homeapi] failed to persist renew refresh token:",
       error instanceof Error ? error.message : String(error),
     );
   }
