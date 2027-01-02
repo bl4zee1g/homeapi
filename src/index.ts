@@ -199,14 +199,25 @@ async function refreshRichPresence(user: SteamUserLike, gameId: number) {
   if (!user.requestRichPresence) return;
   try {
     const response = await user.requestRichPresence(gameId, [targetSteamId], "english");
+    if (presence.currentGameId !== gameId) return;
     const entry = response.users?.[targetSteamId];
-    if (!entry || presence.currentGameId !== gameId) return;
+    if (!entry) {
+      if (presence.currentGameDetails) {
+        applyPresence({ ...presence, currentGameDetails: null });
+      }
+      return;
+    }
     const fields = normalizeRichPresence(entry.richPresence);
     const details = buildRichPresenceDetails(
       typeof entry.localizedString === "string" ? entry.localizedString : null,
       fields,
     );
-    if (!details) return;
+    if (!details) {
+      if (presence.currentGameDetails) {
+        applyPresence({ ...presence, currentGameDetails: null });
+      }
+      return;
+    }
     applyPresence({ ...presence, currentGameDetails: details });
   } catch {
     // Rich presence is best-effort; some games/apps do not publish it.
