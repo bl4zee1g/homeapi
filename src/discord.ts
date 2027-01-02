@@ -1,9 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { config, STATE_DIR } from "./config.ts";
+import { config } from "./config.ts";
 
-const HISTORY_FILE = path.join(STATE_DIR, "discord-activity.json");
-const RECENT_ACTIVITY_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const RECENT_ACTIVITY_REFRESH_MS = 60 * 1000;
 const RECENT_ACTIVITY_LIMIT = 10;
 
 type DiscordActivity = {
@@ -17,10 +14,14 @@ type DiscordActivity = {
   [key: string]: unknown;
 };
 
-type StoredSession = DiscordActivity & {
+type DiscordRecentActivity = DiscordActivity & {
+  id: string;
   startedAt: number;
   lastSeenAt: number;
-  endedAt: number | null;
+  endedAt: number;
+  active: boolean;
+  durationSeconds: number | null;
+  traits: unknown[];
 };
 
 type DiscordSpotify = {
@@ -39,9 +40,19 @@ type DiscordData = Record<string, unknown> & {
   spotify?: DiscordSpotify | null;
 };
 
+type DiscordOutboxEntry = {
+  id?: unknown;
+  content_type?: unknown;
+  traits?: unknown;
+  extra?: unknown;
+  started_at?: unknown;
+  ended_at?: unknown;
+};
+
 export type DiscordSnapshot = DiscordData & {
   updated: string;
-  recentActivities: StoredSession[];
+  recentActivities: DiscordRecentActivity[];
+  recentActivitiesError: string | null;
 };
 
 type UpdateListener = () => void;
@@ -49,171 +60,192 @@ type UpdateListener = () => void;
 let currentData: DiscordData | null = null;
 let connected = false;
 let discordError: string | null = "Discord presence is starting.";
-let history: StoredSession[] = [];
-let historyLoaded = false;
-let activeSessions = new Map<string, StoredSession>();
+let recentActivities: DiscordRecentActivity[] = [];
+let recentActivitiesError: string | null = "Discord recent activity is loading.";
 let socket: WebSocket | null = null;
-let heartbeat: NodeJS.Timeout | null = null;
-let reconnectTimer: NodeJS.Timeout | null = null;
-let saveTimer: NodeJS.Timeout | null = null;
+let heartbeat: NodeJS.Timeout | undefined;
+let reconnectTimer: NodeJS.Timeout | undefined;
+let recentActivityTimer: NodeJS.Timeout | undefined;
+let recentRefreshTimer: NodeJS.Timeout | undefined;
 let updateListener: UpdateListener | null = null;
 let stopping = false;
+const appIconCache = new Map<string, string | null>();
 
-function loadHistory() {
-  if (historyLoaded) return;
-  historyLoaded = true;
+function stringField(value: unknown, key: string): string | null {
+  if (typeof value !== "object" || value === null || !(key in value)) return null;
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  const field = record[key];
+  return typeof field === "string" && field.length > 0 ? field : null;
+}
+
+function parseTimestamp(value: unknown): number | null {
+  if (typeof value !== "string" || !value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function snowflakeTimestamp(value: unknown): number | null {
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
   try {
-    if (!existsSync(HISTORY_FILE)) return;
-    const raw = JSON.parse(readFileSync(HISTORY_FILE, "utf8")) as unknown;
-    const entries = Array.isArray(raw)
-      ? raw
-      : typeof raw === "object" &&
-          raw !== null &&
-          "history" in raw &&
-          Array.isArray(raw.history)
-        ? raw.history
-        : [];
-    const cutoff = Date.now() - RECENT_ACTIVITY_MAX_AGE_MS;
-    for (const entry of entries) {
-      if (typeof entry !== "object" || entry === null) continue;
-      const session = entry as Partial<StoredSession>;
-      const lastSeenAt = typeof session.lastSeenAt === "number" ? session.lastSeenAt : 0;
-      const startedAt = typeof session.startedAt === "number" ? session.startedAt : lastSeenAt;
-      if (!lastSeenAt || lastSeenAt < cutoff) continue;
-      history.push({
-        ...(session as DiscordActivity),
-        startedAt,
-        lastSeenAt,
-        endedAt: typeof session.endedAt === "number" ? session.endedAt : null,
-      });
+    return Number((BigInt(value) >> 22n) + 1420070400000n);
+  } catch {
+    return null;
+  }
+}
+
+function activityTypeFor(extra: Record<string, unknown>): number {
+  const kind = typeof extra.type === "string" ? extra.type.toLowerCase() : "";
+  if (kind.includes("listen") || kind.includes("spotify") || kind.includes("music")) return 2;
+  if (kind.includes("watch") || kind.includes("stream")) return 3;
+  return 0;
+}
+
+function durationSecondsFor(traits: unknown[]): number | null {
+  for (const trait of traits) {
+    if (typeof trait !== "object" || trait === null) continue;
+    if ("duration_seconds" in trait && typeof trait.duration_seconds === "number") {
+      return trait.duration_seconds;
     }
-  } catch (error) {
-    console.error(
-      `[homeapi] failed to read Discord activity state: ${error instanceof Error ? error.message : String(error)}`,
-    );
   }
+  return null;
 }
 
-function saveHistoryNow() {
-  saveTimer = null;
-  try {
-    mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-    const tmp = `${HISTORY_FILE}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify({ history }), { mode: 0o600 });
-    renameSync(tmp, HISTORY_FILE);
-  } catch (error) {
-    console.error(
-      `[homeapi] failed to persist Discord activity state: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+function parseOutboxEntry(entry: unknown): DiscordRecentActivity | null {
+  if (typeof entry !== "object" || entry === null) return null;
+  const raw = entry as DiscordOutboxEntry;
+  const id = typeof raw.id === "string" ? raw.id : null;
+  if (!id) return null;
+  const traits = Array.isArray(raw.traits) ? raw.traits : [];
+  const extra =
+    typeof raw.extra === "object" && raw.extra !== null
+      ? (raw.extra as Record<string, unknown>)
+      : {};
+  const name =
+    stringField(extra, "game_name") ??
+    stringField(extra, "activity_name") ??
+    stringField(extra, "name") ??
+    "Activity";
+  const applicationId = stringField(extra, "application_id");
+  const startedAt = parseTimestamp(raw.started_at);
+  const endedAt = parseTimestamp(raw.ended_at);
+  const snowflakeTime = snowflakeTimestamp(id);
+  const durationSeconds = durationSecondsFor(traits);
+  const fallbackTime = snowflakeTime ?? startedAt ?? endedAt ?? Date.now();
+  const finalEndedAt = endedAt ?? fallbackTime;
+  const finalStartedAt =
+    startedAt ??
+    (durationSeconds != null ? finalEndedAt - durationSeconds * 1000 : fallbackTime);
+  const application_id = applicationId;
+  const iconUrl = applicationId ? appIconCache.get(applicationId) : null;
+  const type = activityTypeFor(extra);
+  return {
+    id,
+    type,
+    name,
+    application_id,
+    details: null,
+    state: null,
+    assets: iconUrl ? { large_image: iconUrl } : {},
+    startedAt: finalStartedAt,
+    lastSeenAt: finalEndedAt,
+    endedAt: finalEndedAt,
+    active: false,
+    durationSeconds,
+    traits,
+  };
 }
 
-function saveHistorySoon() {
-  if (saveTimer) return;
-  saveTimer = setTimeout(saveHistoryNow, 1000);
-}
-
-function pruneHistory() {
-  const cutoff = Date.now() - RECENT_ACTIVITY_MAX_AGE_MS;
-  const before = history.length;
-  history = history.filter((session) => (session.endedAt ?? session.lastSeenAt) >= cutoff);
-  if (history.length !== before) saveHistorySoon();
-}
-
-function activityKey(activity: DiscordActivity): string | null {
-  const type = typeof activity.type === "number" ? activity.type : 0;
-  if (type === 4) return null;
-  if (type === 2) {
-    return `2:${String(activity.details ?? activity.name ?? "")}|${String(activity.state ?? "")}`;
+async function hydrateAppIcons(entries: unknown[]) {
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const raw = entry as DiscordOutboxEntry;
+    const extra =
+      typeof raw.extra === "object" && raw.extra !== null
+        ? (raw.extra as Record<string, unknown>)
+        : {};
+    const applicationId = stringField(extra, "application_id");
+    if (applicationId && !appIconCache.has(applicationId)) ids.add(applicationId);
   }
-  const app = activity.application_id ?? activity.name ?? "unknown";
-  return `${type}:${String(app)}`;
-}
-
-function currentDiscordActivities(data: DiscordData): DiscordActivity[] {
-  const result: DiscordActivity[] = [];
-  for (const activity of data.activities ?? []) {
-    if (activity.type === 4 || activity.name === "Spotify") continue;
-    result.push(activity);
-  }
-  if (data.listening_to_spotify && data.spotify) {
-    const spotify = data.spotify;
-    result.push({
-      type: 2,
-      name: "Spotify",
-      details: spotify.song || "Unknown track",
-      state: spotify.artist || null,
-      application_id: null,
-      assets: {
-        large_image: spotify.album_art_url || null,
-        large_text: spotify.album || null,
-      },
-      spotify: true,
-    });
-  }
-  return result;
-}
-
-function updateActivityHistory(data: DiscordData) {
-  const now = Date.now();
-  const currentByKey = new Map<string, DiscordActivity>();
-  for (const activity of currentDiscordActivities(data)) {
-    const key = activityKey(activity);
-    if (key) currentByKey.set(key, activity);
-  }
-
-  let changed = false;
-  for (const [key, activity] of currentByKey) {
-    const existing = activeSessions.get(key);
-    if (existing) {
-      existing.lastSeenAt = now;
-      for (const [field, value] of Object.entries(activity)) {
-        if (field === "created_at" || field === "startedAt" || field === "lastSeenAt" || field === "endedAt") continue;
-        existing[field] = value;
+  await Promise.all(
+    [...ids].map(async (applicationId) => {
+      try {
+        const res = await fetch(
+          `https://discord.com/api/v9/applications/${applicationId}/public`,
+          {
+            headers: {
+              Authorization: config.discordUserToken,
+              Accept: "application/json",
+            },
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        if (!res.ok) {
+          appIconCache.set(applicationId, null);
+          return;
+        }
+        const data = (await res.json()) as unknown;
+        const icon = stringField(data, "icon");
+        appIconCache.set(
+          applicationId,
+          icon ? `https://cdn.discordapp.com/app-icons/${applicationId}/${icon}.png?size=128` : null,
+        );
+      } catch {
+        appIconCache.set(applicationId, null);
       }
-      continue;
-    }
-    const createdAt = typeof activity.created_at === "number" && activity.created_at > 0 ? activity.created_at : now;
-    activeSessions.set(key, {
-      ...activity,
-      startedAt: createdAt,
-      lastSeenAt: now,
-      endedAt: null,
-    });
-    changed = true;
-  }
-
-  for (const [key, session] of activeSessions) {
-    if (currentByKey.has(key)) continue;
-    session.lastSeenAt = now;
-    session.endedAt = now;
-    history.push(session);
-    activeSessions.delete(key);
-    changed = true;
-  }
-
-  pruneHistory();
-  if (changed) saveHistorySoon();
+    }),
+  );
 }
 
-function buildRecentActivities(): StoredSession[] {
-  const cutoff = Date.now() - RECENT_ACTIVITY_MAX_AGE_MS;
-  const all = [...history, ...activeSessions.values()]
-    .filter((session) => (session.endedAt ?? session.lastSeenAt) >= cutoff)
-    .sort((a, b) => (b.endedAt ?? b.lastSeenAt) - (a.endedAt ?? a.lastSeenAt));
-  const seen = new Set<string>();
-  const result: StoredSession[] = [];
-  for (const session of all) {
-    const key = activityKey(session) ?? String(session.name ?? session.type ?? "unknown");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push({
-      ...session,
-      active: session.endedAt == null,
-    });
-    if (result.length >= RECENT_ACTIVITY_LIMIT) break;
+async function refreshRecentActivity() {
+  if (!config.discordUserToken) {
+    recentActivitiesError = "Discord recent activity is unavailable.";
+    console.error("[homeapi] DISCORD_USER_TOKEN is missing; recent activity disabled");
+    return;
   }
-  return result;
+  try {
+    const res = await fetch(
+      `https://discord.com/api/v9/content-inventory/users/${encodeURIComponent(config.discordUserId)}/outbox?for_game_profile=false&feature=inbox`,
+      {
+        headers: {
+          Authorization: config.discordUserToken,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = (await res.json()) as unknown;
+    const entries =
+      typeof payload === "object" &&
+      payload !== null &&
+      "entries" in payload &&
+      Array.isArray(payload.entries)
+        ? payload.entries
+        : [];
+    await hydrateAppIcons(entries);
+    recentActivities = entries
+      .map(parseOutboxEntry)
+      .filter((entry): entry is DiscordRecentActivity => entry !== null)
+      .sort((a, b) => b.endedAt - a.endedAt)
+      .slice(0, RECENT_ACTIVITY_LIMIT);
+    recentActivitiesError = null;
+    notify();
+  } catch (error) {
+    recentActivitiesError = "Discord recent activity is unavailable.";
+    console.error(
+      `[homeapi] Discord recent activity refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    notify();
+  }
+}
+
+function scheduleRecentActivityRefresh() {
+  if (recentRefreshTimer || stopping) return;
+  recentRefreshTimer = setTimeout(() => {
+    recentRefreshTimer = undefined;
+    void refreshRecentActivity();
+  }, 5000);
 }
 
 function buildSnapshot(): DiscordSnapshot | null {
@@ -221,7 +253,8 @@ function buildSnapshot(): DiscordSnapshot | null {
   return {
     ...currentData,
     updated: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-    recentActivities: buildRecentActivities(),
+    recentActivities,
+    recentActivitiesError,
   };
 }
 
@@ -240,20 +273,23 @@ export function getDiscordError(): string | null {
 }
 
 export function startDiscordTracker(listener: UpdateListener) {
-  loadHistory();
   updateListener = listener;
   connect();
+  void refreshRecentActivity();
+  recentActivityTimer = setInterval(() => {
+    void refreshRecentActivity();
+  }, RECENT_ACTIVITY_REFRESH_MS);
 }
 
 function clearHeartbeat() {
-  if (heartbeat) clearInterval(heartbeat);
-  heartbeat = null;
+  clearInterval(heartbeat);
+  heartbeat = undefined;
 }
 
 function scheduleReconnect() {
   if (stopping || reconnectTimer) return;
   reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
+    reconnectTimer = undefined;
     connect();
   }, 5000);
 }
@@ -306,10 +342,13 @@ function connect() {
     }
     if (message.op === 0 && (message.t === "INIT_STATE" || message.t === "PRESENCE_UPDATE")) {
       if (typeof message.d !== "object" || message.d === null) return;
+      const previous = currentData;
       currentData = message.d as DiscordData;
       connected = true;
       discordError = null;
-      updateActivityHistory(currentData);
+      const prevKey = previous ? JSON.stringify(previous.activities ?? []) : "";
+      const nextKey = JSON.stringify(currentData.activities ?? []);
+      if (prevKey !== nextKey) scheduleRecentActivityRefresh();
       notify();
     }
   });
@@ -335,13 +374,16 @@ function connect() {
 export function stopDiscordTracker() {
   stopping = true;
   clearHeartbeat();
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = null;
+  clearTimeout(reconnectTimer);
+  clearInterval(recentActivityTimer);
+  clearTimeout(recentRefreshTimer);
+  reconnectTimer = undefined;
+  recentActivityTimer = undefined;
+  recentRefreshTimer = undefined;
   try {
     socket?.close();
   } catch {
     // ignore
   }
   socket = null;
-  if (saveTimer) saveHistoryNow();
 }
