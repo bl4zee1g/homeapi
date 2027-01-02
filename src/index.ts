@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import SteamUser from "steam-user";
 import { config, persistRefreshToken, STATE_DIR } from "./config.ts";
 import {
+  fetchPlayerSummary,
   fetchProfileBase,
   fetchRecentPlays,
   type ProfileBase,
@@ -98,6 +99,7 @@ let botError: string | null = null;
 let profileError: string | null = null;
 let refreshInFlight: Promise<void> | null = null;
 let recentRetryTimer: NodeJS.Timeout | null = null;
+let gameNameLookupId: number | null = null;
 
 const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -319,6 +321,31 @@ async function refreshProfileBase() {
   return refreshInFlight;
 }
 
+async function resolveGameName(gameId: number) {
+  if (gameNameLookupId === gameId) return;
+  gameNameLookupId = gameId;
+  try {
+    const cached = snapshot?.recentPlays.find((play) => play.appId === gameId)?.game;
+    if (cached) {
+      if (presence.currentGameId === gameId && !presence.currentGame) {
+        applyPresence({ ...presence, currentGame: cached });
+      }
+      return;
+    }
+    const summary = await fetchPlayerSummary(targetSteamId);
+    if (presence.currentGameId !== gameId || presence.currentGame) return;
+    const apiGameId =
+      summary.gameid && /^\d+$/.test(summary.gameid) ? Number(summary.gameid) : null;
+    if (apiGameId === gameId && summary.gameextrainfo) {
+      applyPresence({ ...presence, currentGame: summary.gameextrainfo });
+    }
+  } catch (error) {
+    console.warn(`[homeapi] game name lookup failed for ${gameId}: ${messageOf(error)}`);
+  } finally {
+    if (gameNameLookupId === gameId) gameNameLookupId = null;
+  }
+}
+
 function handleBotPersona(rawPersona: unknown) {
   if (typeof rawPersona !== "object" || rawPersona === null || Array.isArray(rawPersona)) {
     return;
@@ -371,6 +398,9 @@ function handleBotPersona(rawPersona: unknown) {
     currentGameId: inGame ? gameId : null,
     currentGameDetails: inGame ? (incomingDetails ?? keepDetails) : null,
   });
+  if (inGame && !gameName && gameId != null) {
+    void resolveGameName(gameId);
+  }
 }
 
 function startBot() {

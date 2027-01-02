@@ -16,6 +16,9 @@ export type PlayerSummary = {
   avatarfull?: string;
   avatarmedium?: string;
   primaryclanid?: string;
+  personastate?: number;
+  gameid?: string;
+  gameextrainfo?: string;
 };
 
 export type LevelBadge = {
@@ -614,6 +617,9 @@ export async function fetchPlayerSummary(steamId: string): Promise<PlayerSummary
       typeof player.primaryclanid === "string" || typeof player.primaryclanid === "number"
         ? String(player.primaryclanid)
         : undefined,
+    personastate: typeof player.personastate === "number" ? player.personastate : undefined,
+    gameid: typeof player.gameid === "string" ? player.gameid : undefined,
+    gameextrainfo: typeof player.gameextrainfo === "string" ? player.gameextrainfo : undefined,
   };
 }
 
