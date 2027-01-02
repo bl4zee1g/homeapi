@@ -70,6 +70,7 @@ let recentRefreshTimer: NodeJS.Timeout | undefined;
 let updateListener: UpdateListener | null = null;
 let stopping = false;
 const appIconCache = new Map<string, string | null>();
+const appIconRequestCache = new Map<string, Promise<string | null>>();
 
 function stringField(value: unknown, key: string): string | null {
   if (typeof value !== "object" || value === null || !(key in value)) return null;
@@ -157,32 +158,39 @@ function parseOutboxEntry(entry: unknown): DiscordRecentActivity | null {
 
 async function iconForApplication(applicationId: string): Promise<string | null> {
   if (appIconCache.has(applicationId)) return appIconCache.get(applicationId) ?? null;
-  try {
-    const res = await fetch(
-      `https://discord.com/api/v9/applications/${applicationId}/public`,
-      {
-        headers: {
-          Authorization: config.discordUserToken,
-          Accept: "application/json",
+  const pending = appIconRequestCache.get(applicationId);
+  if (pending) return pending;
+  const request = (async () => {
+    try {
+      const res = await fetch(
+        `https://discord.com/api/v9/applications/${applicationId}/public`,
+        {
+          headers: {
+            Authorization: config.discordUserToken,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(10000),
         },
-        signal: AbortSignal.timeout(10000),
-      },
-    );
-    if (!res.ok) {
-      appIconCache.set(applicationId, null);
+      );
+      if (!res.ok) {
+        appIconCache.set(applicationId, null);
+        return null;
+      }
+      const data = (await res.json()) as unknown;
+      const icon = stringField(data, "icon");
+      const url = icon
+        ? `https://cdn.discordapp.com/app-icons/${applicationId}/${icon}.png?size=128`
+        : null;
+      appIconCache.set(applicationId, url);
+      return url;
+    } catch {
       return null;
+    } finally {
+      appIconRequestCache.delete(applicationId);
     }
-    const data = (await res.json()) as unknown;
-    const icon = stringField(data, "icon");
-    const url = icon
-      ? `https://cdn.discordapp.com/app-icons/${applicationId}/${icon}.png?size=128`
-      : null;
-    appIconCache.set(applicationId, url);
-    return url;
-  } catch {
-    appIconCache.set(applicationId, null);
-    return null;
-  }
+  })();
+  appIconRequestCache.set(applicationId, request);
+  return request;
 }
 
 async function hydrateAppIcons(entries: unknown[]) {
