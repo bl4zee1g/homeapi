@@ -1,4 +1,5 @@
 import { config } from "./config.ts";
+import { getRecordedLastPlayed } from "./lastPlayed.ts";
 
 const TIMEOUT_MS = 15000;
 const UA =
@@ -735,7 +736,8 @@ export async function fetchRecentPlays(steamId: string) {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
     const game = raw as Record<string, unknown>;
     const appId = typeof game.appid === "number" ? game.appid : null;
-    const lastPlayedUnix = appId != null ? lastPlayedByApp.get(appId) : undefined;
+    const lastPlayedUnix =
+      appId != null ? (lastPlayedByApp.get(appId) ?? getRecordedLastPlayed(appId)) : undefined;
     plays.push({
       appId,
       game: typeof game.name === "string" ? game.name : null,

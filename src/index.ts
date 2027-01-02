@@ -6,12 +6,14 @@ import {
   fetchRecentPlays,
   type ProfileBase,
 } from "./profile.ts";
+import { recordLastPlayed } from "./lastPlayed.ts";
 
 type OnlineState = "online" | "in-game" | "offline";
 
 type Presence = {
   onlineState: OnlineState;
   currentGame: string | null;
+  currentGameId: number | null;
 };
 
 type Snapshot = {
@@ -59,7 +61,7 @@ const encoder = new TextEncoder();
 const sseClients = new Set<SseController>();
 
 let snapshot: Snapshot | null = null;
-let presence: Presence = { onlineState: "offline", currentGame: null };
+let presence: Presence = { onlineState: "offline", currentGame: null, currentGameId: null };
 let botConnected = false;
 let friendOk = false;
 let botError: string | null = null;
@@ -135,9 +137,17 @@ function rebuildSnapshot(base: ProfileBase) {
 function applyPresence(next: Presence) {
   const changed =
     presence.onlineState !== next.onlineState ||
-    presence.currentGame !== next.currentGame;
+    presence.currentGame !== next.currentGame ||
+    presence.currentGameId !== next.currentGameId;
   const previous = presence;
   presence = { ...next };
+  const nowUnix = Math.floor(Date.now() / 1000);
+  if (next.currentGameId != null && next.currentGameId !== previous.currentGameId) {
+    recordLastPlayed(next.currentGameId, nowUnix);
+  }
+  if (previous.currentGameId != null && previous.currentGameId !== next.currentGameId) {
+    recordLastPlayed(previous.currentGameId, nowUnix);
+  }
   if (snapshot) {
     snapshot.profile.onlineState = next.onlineState;
     snapshot.profile.currentGame = next.currentGame;
@@ -258,7 +268,11 @@ function handleBotPersona(rawPersona: unknown) {
         : "offline"
       : presence.onlineState;
   const currentGame = inGame ? (gameName ?? null) : null;
-  applyPresence({ onlineState, currentGame });
+  applyPresence({
+    onlineState,
+    currentGame,
+    currentGameId: inGame ? gameId : null,
+  });
 }
 
 function startBot() {
